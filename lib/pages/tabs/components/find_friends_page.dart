@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:habit_tracker/services/social_service.dart';
+import 'package:habit_tracker/utils/admin_config.dart';
 
 class FindFriendsPage extends StatefulWidget {
   final String currentUserId;
@@ -125,7 +126,11 @@ class FindFriendsPageState extends State<FindFriendsPage> {
 
               final users =
                   usersSnapshot.data!.docs
-                      .where((doc) => doc.id != widget.currentUserId)
+                      .where(
+                        (doc) =>
+                            doc.id != widget.currentUserId &&
+                            !isAdminUserData(doc.data()),
+                      )
                       .toList()
                     ..sort((a, b) {
                       final aName = (a.data()['name'] as String? ?? '').trim();
@@ -152,8 +157,9 @@ class FindFriendsPageState extends State<FindFriendsPage> {
 
                   for (final requestDoc in requestsSnapshot.data!.docs) {
                     final request = requestDoc.data();
-                    if ((request['status'] as String? ?? '') != 'pending')
+                    if ((request['status'] as String? ?? '') != 'pending') {
                       continue;
+                    }
                     final senderId = request['senderId'] as String? ?? '';
                     final receiverId = request['receiverId'] as String? ?? '';
                     if (senderId == widget.currentUserId) {

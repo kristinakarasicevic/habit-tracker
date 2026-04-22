@@ -3,10 +3,14 @@ import 'package:cloudinary_public/cloudinary_public.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:habit_tracker/pages/admin_panel_page.dart';
 import 'package:habit_tracker/pages/tabs/components/habit_log_view.dart';
 import 'package:habit_tracker/pages/tabs/components/friend_profile_page.dart';
 import 'package:habit_tracker/services/social_service.dart';
+import 'package:habit_tracker/utils/admin_config.dart';
+import 'package:habit_tracker/utils/input_length_validators.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
 
 class ProfileTab extends StatefulWidget {
@@ -25,6 +29,7 @@ class ProfileTab extends StatefulWidget {
 }
 
 class ProfileTabState extends State<ProfileTab> {
+  static const String _rememberedEmailKey = 'remembered_email';
   final _loginFormKey = GlobalKey<FormState>();
   final _registerFormKey = GlobalKey<FormState>();
 
@@ -55,13 +60,17 @@ class ProfileTabState extends State<ProfileTab> {
   void initState() {
     super.initState();
     _isLoggedIn = widget.currentUserId != null;
+    _loadRememberedEmail();
   }
 
   @override
   void didUpdateWidget(covariant ProfileTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.currentUserId != widget.currentUserId) {
-      _isLoggedIn = widget.currentUserId != null;
+      setState(() {
+        _isLoggedIn = widget.currentUserId != null;
+        _imageFile = null;
+      });
     }
   }
 
@@ -76,22 +85,55 @@ class ProfileTabState extends State<ProfileTab> {
     super.dispose();
   }
 
+  Future<void> _loadRememberedEmail() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rememberedEmail = prefs.getString(_rememberedEmailKey)?.trim() ?? '';
+    if (!mounted || rememberedEmail.isEmpty) return;
+
+    setState(() {
+      _loginEmailController.text = rememberedEmail;
+    });
+  }
+
+  Future<void> _rememberEmail(String email) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail.isEmpty) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_rememberedEmailKey, normalizedEmail);
+  }
+
   Future<void> login() async {
     if (!(_loginFormKey.currentState?.validate() ?? false)) return;
     setState(() => _isLoading = true);
     try {
+      final normalizedEmail = _loginEmailController.text.trim().toLowerCase();
       final credential = await FirebaseAuth.instance.signInWithEmailAndPassword(
-        email: _loginEmailController.text.trim(),
+        email: normalizedEmail,
         password: _loginPasswordController.text,
       );
       final uid = credential.user?.uid;
       if (uid == null) throw Exception('Missing user id');
+      await _rememberEmail(normalizedEmail);
+      final role = await _resolveProfileUserRole(
+        uid: uid,
+        email: credential.user?.email,
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      if (role == kAdminRole) {
+        await Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const AdminPanelPage()),
+          (route) => false,
+        );
+        return;
+      }
       await widget.onAuthChanged(uid, false);
       if (!mounted) return;
-      setState(() => _isLoggedIn = true);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Logged in successfully.')));
+      Navigator.of(context).pop();
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Logged in successfully.')),
+      );
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -111,9 +153,11 @@ class ProfileTabState extends State<ProfileTab> {
     if (!(_registerFormKey.currentState?.validate() ?? false)) return;
     setState(() => _isLoading = true);
     try {
+      final normalizedEmail = _registerEmailController.text.trim().toLowerCase();
+      final role = isAdminEmail(normalizedEmail) ? kAdminRole : 'user';
       final credential = await FirebaseAuth.instance
           .createUserWithEmailAndPassword(
-            email: _registerEmailController.text.trim(),
+            email: normalizedEmail,
             password: _registerPasswordController.text,
           );
       final uid = credential.user?.uid;
@@ -125,17 +169,30 @@ class ProfileTabState extends State<ProfileTab> {
       await FirebaseFirestore.instance.collection('Users').doc(uid).set({
         'uid': uid,
         'name': _registerNameController.text.trim(),
-        'email': _registerEmailController.text.trim(),
-        'role': 'user',
+        'email': normalizedEmail,
+        'role': role,
         'friends': <String>[],
       });
+      await _rememberEmail(normalizedEmail);
+
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      if (role == kAdminRole) {
+        await Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const AdminPanelPage()),
+          (route) => false,
+        );
+        return;
+      }
 
       await widget.onAuthChanged(uid, true);
       if (!mounted) return;
-      setState(() => _isLoggedIn = true);
-      ScaffoldMessenger.of(context).showSnackBar(
+      Navigator.of(context).pop();
+      messenger.showSnackBar(
         const SnackBar(
-          content: Text('Registration successful. Guest habits transferred.'),
+          content: Text(
+            'Registration successful. Guest habits and local progress transferred.',
+          ),
         ),
       );
     } on FirebaseAuthException catch (e) {
@@ -162,6 +219,7 @@ class ProfileTabState extends State<ProfileTab> {
       setState(() {
         _isLoggedIn = false;
         _showLogin = true;
+        _registerEmailController.clear();
       });
       ScaffoldMessenger.of(
         context,
@@ -264,12 +322,17 @@ class ProfileTabState extends State<ProfileTab> {
         children: [
           TextFormField(
             controller: _loginEmailController,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             decoration: const InputDecoration(
               labelText: 'Email',
               prefixIcon: Icon(Icons.email_outlined),
             ),
             validator: (value) {
-              if ((value ?? '').trim().isEmpty) return 'Email is required';
+              final email = value?.trim() ?? '';
+              if (email.isEmpty) return 'Email is required';
+              if (email.length > InputLimits.email) {
+                return 'Email must be ${InputLimits.email} characters or fewer';
+              }
               return null;
             },
           ),
@@ -277,6 +340,7 @@ class ProfileTabState extends State<ProfileTab> {
           TextFormField(
             controller: _loginPasswordController,
             obscureText: !_loginPasswordVisible,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             decoration:
                 const InputDecoration(
                   labelText: 'Password',
@@ -296,7 +360,11 @@ class ProfileTabState extends State<ProfileTab> {
                   ),
                 ),
             validator: (value) {
-              if ((value ?? '').isEmpty) return 'Password is required';
+              final password = value ?? '';
+              if (password.isEmpty) return 'Password is required';
+              if (password.length > InputLimits.password) {
+                return 'Password must be ${InputLimits.password} characters or fewer';
+              }
               return null;
             },
           ),
@@ -324,24 +392,33 @@ class ProfileTabState extends State<ProfileTab> {
         children: [
           TextFormField(
             controller: _registerNameController,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             decoration: const InputDecoration(
               labelText: 'Name',
               prefixIcon: Icon(Icons.person_outline),
             ),
             validator: (value) {
-              if ((value ?? '').trim().isEmpty) return 'Name is required';
-              return null;
+              return validateRequiredMaxLength(
+                value,
+                fieldName: 'Name',
+                maxLength: InputLimits.personName,
+              );
             },
           ),
           const SizedBox(height: 12),
           TextFormField(
             controller: _registerEmailController,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             decoration: const InputDecoration(
               labelText: 'Email',
               prefixIcon: Icon(Icons.email_outlined),
             ),
             validator: (value) {
-              if ((value ?? '').trim().isEmpty) return 'Email is required';
+              final email = value?.trim() ?? '';
+              if (email.isEmpty) return 'Email is required';
+              if (email.length > InputLimits.email) {
+                return 'Email must be ${InputLimits.email} characters or fewer';
+              }
               return null;
             },
           ),
@@ -349,6 +426,7 @@ class ProfileTabState extends State<ProfileTab> {
           TextFormField(
             controller: _registerPasswordController,
             obscureText: !_registerPasswordVisible,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             decoration:
                 const InputDecoration(
                   labelText: 'Password',
@@ -369,7 +447,11 @@ class ProfileTabState extends State<ProfileTab> {
                   ),
                 ),
             validator: (value) {
-              if ((value ?? '').isEmpty) return 'Password is required';
+              final password = value ?? '';
+              if (password.isEmpty) return 'Password is required';
+              if (password.length > InputLimits.password) {
+                return 'Password must be ${InputLimits.password} characters or fewer';
+              }
               return null;
             },
           ),
@@ -377,6 +459,7 @@ class ProfileTabState extends State<ProfileTab> {
           TextFormField(
             controller: _registerConfirmPasswordController,
             obscureText: !_registerConfirmPasswordVisible,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             decoration:
                 const InputDecoration(
                   labelText: 'Confirm Password',
@@ -397,8 +480,12 @@ class ProfileTabState extends State<ProfileTab> {
                   ),
                 ),
             validator: (value) {
-              if ((value ?? '').isEmpty) return 'Confirm password is required';
-              if (value != _registerPasswordController.text) {
+              final password = value ?? '';
+              if (password.isEmpty) return 'Confirm password is required';
+              if (password.length > InputLimits.password) {
+                return 'Password must be ${InputLimits.password} characters or fewer';
+              }
+              if (password != _registerPasswordController.text) {
                 return 'Passwords do not match';
               }
               return null;
@@ -433,26 +520,31 @@ class ProfileTabState extends State<ProfileTab> {
       padding: const EdgeInsets.all(16),
       children: [
         Card(
+          key: ValueKey<String?>('profile-card-$currentUserId'),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          child: StreamBuilder<DocumentSnapshot>(
+          child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            key: ValueKey<String?>('profile-stream-$currentUserId'),
             stream: FirebaseFirestore.instance
                 .collection('Users')
                 .doc(currentUserId)
                 .snapshots(),
             builder: (context, snapshot) {
-              // default vrednosti dok jos nema podataka
               String? photoUrl;
-              if (snapshot.hasData && snapshot.data!.exists) {
-                final data = snapshot.data!.data() as Map<String, dynamic>;
-                photoUrl = data['profileImageUrl']; // sacuvani link od slike
+              if (snapshot.connectionState != ConnectionState.waiting &&
+                  snapshot.hasData &&
+                  snapshot.data!.exists) {
+                final data = snapshot.data!.data() ?? <String, dynamic>{};
+                photoUrl = data['profileImageUrl'] as String?;
               }
 
               return ListTile(
+                key: ValueKey<String?>('profile-tile-$currentUserId'),
                 leading: GestureDetector(
                   onTap: _pickImage, //fja za biranje slike
                   child: CircleAvatar(
+                    key: ValueKey<String?>('profile-avatar-$currentUserId'),
                     backgroundColor: Theme.of(
                       context,
                     ).colorScheme.primaryContainer,
@@ -562,7 +654,10 @@ class ProfileTabState extends State<ProfileTab> {
 
             final friendDocs =
                 usersSnapshot.data!.docs
-                    .where((doc) => friendIds.contains(doc.id))
+                    .where(
+                      (doc) =>
+                          friendIds.contains(doc.id) && !isAdminUserData(doc.data()),
+                    )
                     .toList()
                   ..sort((a, b) {
                     final aName = (a.data()['name'] as String? ?? '').trim();
@@ -797,11 +892,38 @@ class ProfileTabState extends State<ProfileTab> {
           .doc(widget.currentUserId)
           .update({'profileImageUrl': downloadUrl});
 
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Profile picture updated successfully.')),
       );
     } catch (e) {
-      print("Error occurred during upload: $e");
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to upload profile picture: $e')),
+      );
     }
   }
+}
+
+Future<String> _resolveProfileUserRole({
+  required String uid,
+  required String? email,
+}) async {
+  final usersRef = FirebaseFirestore.instance.collection('Users');
+  final userDoc = await usersRef.doc(uid).get();
+  final userData = userDoc.data() ?? <String, dynamic>{};
+
+  if (isAdminEmail(email) || isAdminUserData(userData)) {
+    await usersRef.doc(uid).set({
+      'uid': uid,
+      if ((email ?? '').trim().isNotEmpty) 'email': email!.trim().toLowerCase(),
+      'role': kAdminRole,
+      'friends': <String>[],
+    }, SetOptions(merge: true));
+    return kAdminRole;
+  }
+
+  return (userData['role'] as String? ?? 'user').trim().isEmpty
+      ? 'user'
+      : (userData['role'] as String? ?? 'user').trim();
 }

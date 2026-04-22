@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:habit_tracker/utils/admin_config.dart';
 
 class SocialService {
   SocialService({FirebaseFirestore? firestore})
@@ -40,6 +41,11 @@ class SocialService {
 
       if (!senderSnapshot.exists || !receiverSnapshot.exists) {
         throw Exception('User profile is missing.');
+      }
+
+      if (isAdminUserData(senderSnapshot.data()) ||
+          isAdminUserData(receiverSnapshot.data())) {
+        throw Exception('Admin cannot participate in friendships.');
       }
 
       final senderFriends =
@@ -179,6 +185,7 @@ class SocialService {
   }) async {
     final userSnapshot = await _usersRef.doc(userId).get();
     final userData = userSnapshot.data() ?? <String, dynamic>{};
+    if (isAdminUserData(userData)) return;
     final friendIds = (userData['friends'] as List<dynamic>? ?? <dynamic>[])
         .map((value) => value.toString())
         .where((value) => value.isNotEmpty)
@@ -189,6 +196,8 @@ class SocialService {
         '${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
 
     for (final friendId in friendIds) {
+      final friendSnapshot = await _usersRef.doc(friendId).get();
+      if (isAdminUserData(friendSnapshot.data())) continue;
       await _createNotification(
         notificationId:
             'habit_completed_${friendId}_${userId}_${habitId}_$dateKey',

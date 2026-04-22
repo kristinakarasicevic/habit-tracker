@@ -39,11 +39,13 @@ dependencies:
   cloud_firestore: ^6.1.2
   firebase_messaging: any
   flutter_local_notifications: ^19.4.0
+  flutter_timezone: ^5.0.2
   shared_preferences: ^2.5.3
   image_picker: ^1.0.7
   firebase_storage: any
   cloudinary_public: ^0.23.1
   flutter_dotenv: ^6.0.0
+  timezone: ^0.10.1
 
 dev_dependencies:
   flutter_test:
@@ -63,6 +65,8 @@ dev_dependencies:
 flutter:
   assets:
     - .env
+    - images/logo.png
+
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in
   # the material Icons class.

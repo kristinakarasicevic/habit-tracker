@@ -1,16 +1,22 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:habit_tracker/pages/tabs/components/login_link_text.dart';
+import 'package:habit_tracker/services/challenge_service.dart';
 import 'package:habit_tracker/services/social_service.dart';
 
 class NotificationsTab extends StatefulWidget {
   final String? currentUserId;
   final SocialService socialService;
+  final ChallengeService challengeService;
+  final VoidCallback? onLoginRequested;
 
   const NotificationsTab({
     super.key,
     required this.currentUserId,
     required this.socialService,
+    required this.challengeService,
+    this.onLoginRequested,
   });
 
   @override
@@ -19,6 +25,7 @@ class NotificationsTab extends StatefulWidget {
 
 class NotificationsTabState extends State<NotificationsTab> {
   final Set<String> _pendingRequestActions = <String>{};
+  final Set<String> _pendingChallengeInviteActions = <String>{};
 
   Future<void> handleFriendRequest(
     Map<String, dynamic> notificationData,
@@ -64,16 +71,66 @@ class NotificationsTabState extends State<NotificationsTab> {
     }
   }
 
+  Future<void> handleChallengeInvite(
+    Map<String, dynamic> notificationData,
+    bool accept,
+  ) async {
+    final currentUserId = widget.currentUserId;
+    if (currentUserId == null) return;
+
+    final inviteId = notificationData['challengeInviteId'] as String? ?? '';
+    if (inviteId.isEmpty) return;
+
+    setState(() => _pendingChallengeInviteActions.add(inviteId));
+    try {
+      await widget.challengeService.respondToChallengeInvite(
+        inviteId: inviteId,
+        userId: currentUserId,
+        accept: accept,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            accept ? 'Challenge invite accepted.' : 'Challenge invite declined.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to handle challenge invite: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _pendingChallengeInviteActions.remove(inviteId));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentUserId = widget.currentUserId;
     if (currentUserId == null) {
-      return const Center(
+      return Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Log in to receive notifications and manage friend requests.',
-            textAlign: TextAlign.center,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.onLoginRequested != null)
+                LoginLinkText(
+                  prefix: '',
+                  suffix:
+                      ' to receive notifications and manage friend requests.',
+                  onTap: widget.onLoginRequested!,
+                )
+              else
+                const Text(
+                  'Log in to receive notifications and manage friend requests.',
+                  textAlign: TextAlign.center,
+                ),
+            ],
           ),
         ),
       );
@@ -102,6 +159,9 @@ class NotificationsTabState extends State<NotificationsTab> {
         }
 
         final notifications = [...?snapshot.data?.docs]
+          ..removeWhere(
+            (doc) => (doc.data()['type'] as String? ?? '').trim() == 'habit_completed',
+          )
           ..sort((a, b) {
             final aCreatedAt = a.data()['createdAt'];
             final bCreatedAt = b.data()['createdAt'];
@@ -167,12 +227,19 @@ class NotificationsTabState extends State<NotificationsTab> {
                 final read = data['read'] as bool? ?? false;
                 final createdAt = data['createdAt'];
                 final requestId = data['friendRequestId'] as String? ?? '';
+                final challengeInviteId =
+                    data['challengeInviteId'] as String? ?? '';
                 final isPendingAction = _pendingRequestActions.contains(
                   requestId,
                 );
+                final isPendingChallengeAction =
+                    _pendingChallengeInviteActions.contains(challengeInviteId);
                 final liveRequestStatus = requestStatusById[requestId] ?? '';
                 final canRespond =
                     type == 'friend_request' && liveRequestStatus == 'pending';
+                final inviteStatus = (data['inviteStatus'] as String? ?? '').trim();
+                final canRespondToChallenge =
+                    type == 'challenge_invite' && inviteStatus == 'pending';
 
                 return Card(
                   elevation: 2,
@@ -253,6 +320,30 @@ class NotificationsTabState extends State<NotificationsTab> {
                               ],
                             ),
                           ],
+                          if (canRespondToChallenge) ...[
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                FilledButton(
+                                  onPressed: isPendingChallengeAction
+                                      ? null
+                                      : () => handleChallengeInvite(data, true),
+                                  child: Text(
+                                    isPendingChallengeAction
+                                        ? 'Working...'
+                                        : 'Accept',
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                OutlinedButton(
+                                  onPressed: isPendingChallengeAction
+                                      ? null
+                                      : () => handleChallengeInvite(data, false),
+                                  child: const Text('Decline'),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -274,6 +365,10 @@ class NotificationsTabState extends State<NotificationsTab> {
         return Icons.people_alt_outlined;
       case 'habit_completed':
         return Icons.task_alt;
+      case 'challenge_invite':
+        return Icons.emoji_events_outlined;
+      case 'challenge_started':
+        return Icons.flag_outlined;
       default:
         return Icons.notifications_outlined;
     }

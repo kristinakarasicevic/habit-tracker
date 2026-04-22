@@ -1,18 +1,23 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:habit_tracker/models/challenge_model.dart';
 import 'package:habit_tracker/pages/tabs/components/find_friends_page.dart';
 import 'package:habit_tracker/pages/tabs/components/friend_profile_page.dart';
 import 'package:habit_tracker/pages/tabs/components/habit_log_view.dart';
+import 'package:habit_tracker/pages/tabs/components/login_link_text.dart';
 import 'package:habit_tracker/services/social_service.dart';
+import 'package:habit_tracker/utils/admin_config.dart';
 
 class FeedTab extends StatefulWidget {
   final String? currentUserId;
   final SocialService socialService;
+  final VoidCallback onLoginRequested;
 
   const FeedTab({
     super.key,
     required this.currentUserId,
     required this.socialService,
+    required this.onLoginRequested,
   });
 
   @override
@@ -26,6 +31,8 @@ class FeedTabState extends State<FeedTab> {
       padding: const EdgeInsets.all(16),
       children: [
         buildFindFriendsButton(context),
+        const SizedBox(height: 12),
+        buildChallengeActivitySection(context),
         const SizedBox(height: 12),
         buildFriendResultsSection(context),
       ],
@@ -51,24 +58,31 @@ class FeedTabState extends State<FeedTab> {
             const SizedBox(height: 8),
             Text(
               currentUserId == null
-                  ? 'Log in to discover other users and manage friend requests.'
+                  ? 'Discover other users and manage friend requests.'
                   : 'Open the user list to send friend requests and answer incoming ones.',
             ),
             const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: currentUserId == null
-                  ? null
-                  : () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => FindFriendsPage(
-                          currentUserId: currentUserId,
-                          socialService: widget.socialService,
-                        ),
-                      ),
+            if (currentUserId == null)
+              LoginLinkText(
+                prefix: '',
+                suffix:
+                    ' to discover other users and manage friend requests.',
+                onTap: widget.onLoginRequested,
+                textAlign: TextAlign.left,
+              )
+            else
+              FilledButton.icon(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => FindFriendsPage(
+                      currentUserId: currentUserId,
+                      socialService: widget.socialService,
                     ),
-              icon: const Icon(Icons.person_search),
-              label: const Text('Find Friends'),
-            ),
+                  ),
+                ),
+                icon: const Icon(Icons.person_search),
+                label: const Text('Find Friends'),
+              ),
           ],
         ),
       ),
@@ -81,7 +95,12 @@ class FeedTabState extends State<FeedTab> {
       return buildFriendsMessageCard(
         context,
         title: 'Friend Activity',
-        message: 'Log in to see your friends and their latest habit results.',
+        message: LoginLinkText(
+          prefix: '',
+          suffix: ' to see your friends and their latest habit results.',
+          onTap: widget.onLoginRequested,
+          textAlign: TextAlign.left,
+        ),
       );
     }
 
@@ -92,11 +111,11 @@ class FeedTabState extends State<FeedTab> {
           .snapshots(),
       builder: (context, currentUserSnapshot) {
         if (currentUserSnapshot.hasError) {
-          return buildFriendsMessageCard(
-            context,
-            title: 'Friend Activity',
-            message: 'Failed to load your friends.',
-          );
+            return buildFriendsMessageCard(
+              context,
+              title: 'Friend Activity',
+              message: const Text('Failed to load your friends.'),
+            );
         }
 
         if (!currentUserSnapshot.hasData) {
@@ -114,7 +133,9 @@ class FeedTabState extends State<FeedTab> {
           return buildFriendsMessageCard(
             context,
             title: 'Friend Activity',
-            message: 'Add friends to see their daily and weekly habit results.',
+            message: const Text(
+              'Add friends to see their daily and weekly habit results.',
+            ),
           );
         }
 
@@ -125,7 +146,7 @@ class FeedTabState extends State<FeedTab> {
               return buildFriendsMessageCard(
                 context,
                 title: 'Friend Activity',
-                message: 'Failed to load friend profiles.',
+                message: const Text('Failed to load friend profiles.'),
               );
             }
 
@@ -135,7 +156,10 @@ class FeedTabState extends State<FeedTab> {
 
             final friendDocs =
                 usersSnapshot.data!.docs
-                    .where((doc) => friendIds.contains(doc.id))
+                    .where(
+                      (doc) =>
+                          friendIds.contains(doc.id) && !isAdminUserData(doc.data()),
+                    )
                     .toList()
                   ..sort((a, b) {
                     final aName = (a.data()['name'] as String? ?? '').trim();
@@ -152,7 +176,7 @@ class FeedTabState extends State<FeedTab> {
                   return buildFriendsMessageCard(
                     context,
                     title: 'Friend Activity',
-                    message: 'Failed to load friend habits.',
+                    message: const Text('Failed to load friend habits.'),
                   );
                 }
 
@@ -169,7 +193,7 @@ class FeedTabState extends State<FeedTab> {
                       return buildFriendsMessageCard(
                         context,
                         title: 'Friend Activity',
-                        message: 'Failed to load friend activity.',
+                        message: const Text('Failed to load friend activity.'),
                       );
                     }
 
@@ -221,7 +245,7 @@ class FeedTabState extends State<FeedTab> {
                       return buildFriendsMessageCard(
                         context,
                         title: 'Friend Activity',
-                        message: 'Your friends could not be found.',
+                        message: const Text('Your friends could not be found.'),
                       );
                     }
 
@@ -352,10 +376,148 @@ class FeedTabState extends State<FeedTab> {
     );
   }
 
+  Widget buildChallengeActivitySection(BuildContext context) {
+    final currentUserId = widget.currentUserId;
+    if (currentUserId == null) {
+      return buildFriendsMessageCard(
+        context,
+        title: 'Challenge Activity',
+        message: LoginLinkText(
+          prefix: '',
+          suffix: ' to see when your friends start new challenges.',
+          onTap: widget.onLoginRequested,
+          textAlign: TextAlign.left,
+        ),
+      );
+    }
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('Users')
+          .doc(currentUserId)
+          .snapshots(),
+      builder: (context, currentUserSnapshot) {
+        if (!currentUserSnapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        final currentUserData =
+            currentUserSnapshot.data?.data() ?? <String, dynamic>{};
+        final friendIds =
+            (currentUserData['friends'] as List<dynamic>? ?? <dynamic>[])
+                .map((value) => value.toString())
+                .toSet();
+
+        if (friendIds.isEmpty) {
+          return buildFriendsMessageCard(
+            context,
+            title: 'Challenge Activity',
+            message: const Text(
+              'Add friends to see when they start new challenges.',
+            ),
+          );
+        }
+
+        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance.collection('Challenges').snapshots(),
+          builder: (context, challengesSnapshot) {
+            if (challengesSnapshot.hasError) {
+              return buildFriendsMessageCard(
+                context,
+                title: 'Challenge Activity',
+                message: const Text('Failed to load challenge activity.'),
+              );
+            }
+            if (!challengesSnapshot.hasData) {
+              return const Center(child: CircularProgressIndicator());
+            }
+
+            final friendChallenges = challengesSnapshot.data!.docs
+                .map((doc) => ChallengeModel.fromMap(doc.data()))
+                .where((challenge) => friendIds.contains(challenge.authorId))
+                .toList()
+              ..sort((a, b) => b.startDate.compareTo(a.startDate));
+
+            if (friendChallenges.isEmpty) {
+              return buildFriendsMessageCard(
+                context,
+                title: 'Challenge Activity',
+                message: const Text('No challenge activity from your friends yet.'),
+              );
+            }
+
+            return Card(
+              elevation: 2,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Challenge Activity',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    ...friendChallenges.take(5).map(
+                      (challenge) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest
+                                .withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.flag_outlined),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${challenge.authorName} started ${challenge.title}',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '${_formatShortDate(challenge.startDate)} - ${_formatShortDate(challenge.endDate)}',
+                                      style: Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget buildFriendsMessageCard(
     BuildContext context, {
     required String title,
-    required String message,
+    required Widget message,
   }) {
     return Card(
       elevation: 2,
@@ -372,10 +534,16 @@ class FeedTabState extends State<FeedTab> {
               ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
-            Text(message),
+            message,
           ],
         ),
       ),
     );
   }
+}
+
+String _formatShortDate(DateTime date) {
+  final dd = date.day.toString().padLeft(2, '0');
+  final mm = date.month.toString().padLeft(2, '0');
+  return '$dd.$mm.${date.year}';
 }
